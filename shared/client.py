@@ -1,0 +1,121 @@
+"""Shared Google Gen AI client factory, timing metrics, and log helpers."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+
+load_dotenv()
+
+NEON_MODEL: str = os.getenv("GEMINI_NEON_MODEL", "gemini-4-neon")
+HYDROGEN_MODEL: str = os.getenv("GEMINI_HYDROGEN_MODEL", "gemini-4-hydrogen")
+
+
+@dataclass
+class RunMetrics:
+    """Captured latency and token usage for a single model call."""
+
+    step: str
+    model: str
+    thinking_level: str | None
+    latency_sec: float
+    prompt_tokens: int | None
+    candidates_tokens: int | None
+    thoughts_tokens: int | None
+    total_tokens: int | None
+
+
+def get_client() -> genai.Client:
+    """Initialize a Google Gen AI client from environment variables.
+
+    Supports both Vertex AI (GOOGLE_GENAI_USE_VERTEXAI=true with ADC)
+    and Gemini Developer API (GEMINI_API_KEY).
+    """
+    use_vertex = os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "true").lower() == "true"
+    if use_vertex:
+        project = os.getenv("GOOGLE_CLOUD_PROJECT")
+        location = os.getenv("GOOGLE_CLOUD_LOCATION", "global")
+        return genai.Client(vertexai=True, project=project, location=location)
+
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise ValueError(
+            "Set GOOGLE_GENAI_USE_VERTEXAI=true (with ADC) or provide GEMINI_API_KEY."
+        )
+    return genai.Client(api_key=api_key)
+
+
+def timed_generate(
+    client: genai.Client,
+    *,
+    step: str,
+    model: str,
+    contents: Any,
+    thinking_level: str | None = None,
+    system_instruction: str | None = None,
+    tools: list[Any] | None = None,
+    response_mime_type: str | None = None,
+    response_schema: Any | None = None,
+) -> tuple[types.GenerateContentResponse, RunMetrics]:
+    """Call generate_content while recording wall-clock latency and token usage."""
+    config_kwargs: dict[str, Any] = {}
+    if thinking_level:
+        config_kwargs["thinking_config"] = types.ThinkingConfig(
+            thinking_level=thinking_level
+        )
+    if system_instruction:
+        config_kwargs["system_instruction"] = system_instruction
+    if tools:
+        config_kwargs["tools"] = tools
+    if response_mime_type:
+        config_kwargs["response_mime_type"] = response_mime_type
+    if response_schema:
+        config_kwargs["response_schema"] = response_schema
+
+    config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
+
+    start = time.perf_counter()
+    response = client.models.generate_content(
+        model=model,
+        contents=contents,
+        config=config,
+    )
+    elapsed = round(time.perf_counter() - start, 3)
+
+    usage = getattr(response, "usage_metadata", None)
+    metrics = RunMetrics(
+        step=step,
+        model=model,
+        thinking_level=thinking_level,
+        latency_sec=elapsed,
+        prompt_tokens=getattr(usage, "prompt_token_count", None) if usage else None,
+        candidates_tokens=getattr(usage, "candidates_token_count", None) if usage else None,
+        thoughts_tokens=getattr(usage, "thoughts_token_count", None) if usage else None,
+        total_tokens=getattr(usage, "total_token_count", None) if usage else None,
+    )
+    return response, metrics
+
+
+def save_run_log(log_dir: Path, prefix: str, payload: dict[str, Any]) -> Path:
+    """Persist structured execution logs as JSON for blog write-ups and comparisons."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_path = log_dir / f"{prefix}_{ts}.json"
+    serialized = {
+        "timestamp_utc": ts,
+        **payload,
+    }
+    out_path.write_text(
+        json.dumps(serialized, ensure_ascii=False, indent=2, default=asdict),
+        encoding="utf-8",
+    )
+    return out_path

@@ -1,0 +1,27 @@
+# Local Japanese blog drafts & private notes
+docs/blog_ja/
+drafts_ja/
+*.ja.md
+
+# Environment variables & credentials
+.env
+.env.local
+*.json
+!**/sample_data/*.json
+!**/logs/*.json
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# OS & Editor
+.DS_Store
+.vscode/
+.idea/
