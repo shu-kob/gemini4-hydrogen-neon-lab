@@ -1,0 +1,20 @@
+# Intentionally insecure production configuration for defensive security testing only.
+service:
+  name: billing-api
+  environment: production
+  debug: true
+  allow_insecure_http: true
+
+cors:
+  allow_origins:
+    - "*"
+  allow_credentials: true
+
+session_cookie:
+  secure: false
+  httponly: false
+  samesite: "None"
+
+logging:
+  log_request_headers: true
+  redact_authorization_header: false
