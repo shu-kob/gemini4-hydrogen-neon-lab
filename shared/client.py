@@ -21,13 +21,17 @@ load_dotenv()
 NEON_MODEL: str = os.getenv("GEMINI_NEON_MODEL", "gemini-4-neon")
 HYDROGEN_MODEL: str = os.getenv("GEMINI_HYDROGEN_MODEL", "gemini-4-hydrogen")
 CALL_INTERVAL_SEC: float = float(os.getenv("GEMINI_CALL_INTERVAL_SEC", "6.0"))
+DEFAULT_MAX_RETRIES: int = int(os.getenv("GEMINI_MAX_RETRIES", "10"))
+RETRY_BASE_SEC: float = float(os.getenv("GEMINI_RETRY_BASE_SEC", "2.0"))
+RETRY_MAX_SEC: float = float(os.getenv("GEMINI_RETRY_MAX_SEC", "60.0"))
+RETRYABLE_STATUS_CODES: tuple[int, ...] = (429, 500, 502, 503, 504)
 
 _last_call_ts: float = 0.0
 
 
 @dataclass
 class RunMetrics:
-    """Captured latency and token usage for a single model call."""
+    """Captured latency, token usage, and retry count for a single model call."""
 
     step: str
     model: str
@@ -37,6 +41,22 @@ class RunMetrics:
     candidates_tokens: int | None
     thoughts_tokens: int | None
     total_tokens: int | None
+    retries: int = 0
+
+
+def _compute_backoff_sec(attempt: int, exc: errors.APIError) -> float:
+    """Calculate truncated exponential backoff with equal jitter (respecting Retry-After)."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) or {}
+    retry_after = headers.get("retry-after") or headers.get("Retry-After")
+    if retry_after:
+        try:
+            return min(RETRY_MAX_SEC, max(1.0, float(retry_after)))
+        except ValueError:
+            pass
+
+    cap = min(RETRY_MAX_SEC, RETRY_BASE_SEC * (2**attempt))
+    return random.uniform(cap * 0.5, cap)
 
 
 def get_client() -> genai.Client:
@@ -71,15 +91,16 @@ def timed_generate(
     disable_afc: bool = False,
     response_mime_type: str | None = None,
     response_schema: Any | None = None,
-    max_retries: int = 8,
+    max_retries: int | None = None,
 ) -> tuple[types.GenerateContentResponse, RunMetrics]:
     """Call generate_content while recording wall-clock latency and token usage.
 
     Enforces an optional cooldown between API calls (GEMINI_CALL_INTERVAL_SEC) and
-    retries transient 429/503 responses with exponential backoff + jitter. Cooldown
-    and retry wait times are excluded from the recorded model latency.
+    retries transient 429/5xx responses with truncated exponential backoff + jitter.
+    Cooldown and retry wait times are excluded from the recorded model latency.
     """
     global _last_call_ts
+    retries_limit = DEFAULT_MAX_RETRIES if max_retries is None else max_retries
 
     config_kwargs: dict[str, Any] = {}
     if thinking_level:
@@ -115,7 +136,8 @@ def timed_generate(
 
     response: types.GenerateContentResponse | None = None
     elapsed = 0.0
-    for attempt in range(max_retries + 1):
+    retries_used = 0
+    for attempt in range(retries_limit + 1):
         start = time.perf_counter()
         try:
             response = client.models.generate_content(
@@ -127,13 +149,14 @@ def timed_generate(
             _last_call_ts = time.perf_counter()
             break
         except errors.APIError as exc:
-            is_retryable = getattr(exc, "code", None) in (429, 503)
-            if not is_retryable or attempt == max_retries:
+            is_retryable = getattr(exc, "code", None) in RETRYABLE_STATUS_CODES
+            if not is_retryable or attempt == retries_limit:
                 raise
-            backoff = min(45.0, 5.0 * (1.8**attempt)) + random.uniform(0.5, 2.5)
+            retries_used += 1
+            backoff = _compute_backoff_sec(attempt, exc)
             print(
-                f"[retry {attempt + 1}/{max_retries}] {model} returned {exc.code}; "
-                f"waiting {backoff:.1f}s...",
+                f"[retry {attempt + 1}/{retries_limit}] {model} returned {exc.code}; "
+                f"exponential backoff {backoff:.1f}s...",
                 file=sys.stderr,
                 flush=True,
             )
@@ -151,6 +174,7 @@ def timed_generate(
         candidates_tokens=getattr(usage, "candidates_token_count", None) if usage else None,
         thoughts_tokens=getattr(usage, "thoughts_token_count", None) if usage else None,
         total_tokens=getattr(usage, "total_token_count", None) if usage else None,
+        retries=retries_used,
     )
     return response, metrics
 
