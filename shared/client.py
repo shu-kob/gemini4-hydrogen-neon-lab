@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -19,6 +20,9 @@ load_dotenv()
 
 NEON_MODEL: str = os.getenv("GEMINI_NEON_MODEL", "gemini-4-neon")
 HYDROGEN_MODEL: str = os.getenv("GEMINI_HYDROGEN_MODEL", "gemini-4-hydrogen")
+CALL_INTERVAL_SEC: float = float(os.getenv("GEMINI_CALL_INTERVAL_SEC", "6.0"))
+
+_last_call_ts: float = 0.0
 
 
 @dataclass
@@ -67,13 +71,16 @@ def timed_generate(
     disable_afc: bool = False,
     response_mime_type: str | None = None,
     response_schema: Any | None = None,
-    max_retries: int = 5,
+    max_retries: int = 8,
 ) -> tuple[types.GenerateContentResponse, RunMetrics]:
     """Call generate_content while recording wall-clock latency and token usage.
 
-    Retries transient 429/503 responses with exponential backoff; backoff wait time
-    is excluded from the recorded model latency.
+    Enforces an optional cooldown between API calls (GEMINI_CALL_INTERVAL_SEC) and
+    retries transient 429/503 responses with exponential backoff + jitter. Cooldown
+    and retry wait times are excluded from the recorded model latency.
     """
+    global _last_call_ts
+
     config_kwargs: dict[str, Any] = {}
     if thinking_level:
         config_kwargs["thinking_config"] = types.ThinkingConfig(
@@ -94,6 +101,18 @@ def timed_generate(
 
     config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
 
+    # Pace consecutive requests to reduce 429 bursts on Vertex AI global endpoint.
+    if CALL_INTERVAL_SEC > 0 and _last_call_ts > 0:
+        since_last = time.perf_counter() - _last_call_ts
+        if since_last < CALL_INTERVAL_SEC:
+            wait = CALL_INTERVAL_SEC - since_last
+            print(
+                f"[cooldown] waiting {wait:.1f}s before calling {model} ({step})...",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(wait)
+
     response: types.GenerateContentResponse | None = None
     elapsed = 0.0
     for attempt in range(max_retries + 1):
@@ -105,15 +124,16 @@ def timed_generate(
                 config=config,
             )
             elapsed = round(time.perf_counter() - start, 3)
+            _last_call_ts = time.perf_counter()
             break
         except errors.APIError as exc:
             is_retryable = getattr(exc, "code", None) in (429, 503)
             if not is_retryable or attempt == max_retries:
                 raise
-            backoff = min(30.0, 4.0 * (2**attempt))
+            backoff = min(45.0, 5.0 * (1.8**attempt)) + random.uniform(0.5, 2.5)
             print(
                 f"[retry {attempt + 1}/{max_retries}] {model} returned {exc.code}; "
-                f"waiting {backoff:.0f}s...",
+                f"waiting {backoff:.1f}s...",
                 file=sys.stderr,
                 flush=True,
             )
