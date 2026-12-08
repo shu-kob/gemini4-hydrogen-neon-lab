@@ -1,0 +1,4 @@
+month,region_primary,p95_latency_ms,availability_pct,error_rate_pct,infra_cost_usd,sev1_incidents
+2026-07,asia-northeast1,198,99.98,0.08,16200,0
+2026-08,asia-northeast1,215,99.96,0.11,17450,0
+2026-09,us-central1-failover,340,99.82,0.45,21400,1

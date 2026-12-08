@@ -1,0 +1,19 @@
+Project Aurora — Q3 Steering Committee Meeting Notes
+Date: 2026-10-02
+Attendees: VP of Sales (Kenji), Engineering Lead (Mina), FinOps Manager (Alex)
+
+[09:05] Kenji (VP of Sales):
+"Great quarter everyone. From the executive slide deck I saw last week, September met all
+Project Aurora SLO targets and stayed comfortably within our $18,000 monthly cloud budget.
+I already told our top enterprise prospects that we maintained 99.95%+ uptime all Q3."
+
+[09:12] Mina (Engineering Lead):
+"Wait — we need to correct that before sending any external SLA attestation. On Sept 14,
+a regional network incident forced a failover from asia-northeast1 to us-central1. Because
+automated rollback was disabled, traffic stayed in us-central1 for 19 hours instead of the
+4-hour policy window. That spiked P95 latency and pushed availability below target."
+
+[09:18] Alex (FinOps Manager):
+"Confirmed on the billing side. Cross-region egress and duplicate GPU node pools pushed
+September infrastructure spend significantly over the $18,000 cap. We need an automated
+4-hour failover rollback check and a corrected Q3 customer summary by Friday."
