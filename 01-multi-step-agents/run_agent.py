@@ -86,7 +86,7 @@ def run_tool_substep(
         f"Known context so far: {json.dumps(prior_context, ensure_ascii=False)}"
     )
 
-    # First call: let the executor model emit a structured function call.
+    # First call: let the executor model emit a structured function call (AFC disabled).
     resp, m1 = timed_generate(
         client,
         step=f"exec:{subtask.step_id}:tool_call",
@@ -94,6 +94,7 @@ def run_tool_substep(
         contents=prompt,
         thinking_level=executor_thinking,
         tools=ALL_TOOLS,
+        disable_afc=True,
         system_instruction=(
             "You are a fast tool-execution worker. Call the appropriate tool with "
             "exact arguments based on the sub-task and prior context."

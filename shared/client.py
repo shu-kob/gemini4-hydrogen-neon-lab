@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -12,7 +13,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
 load_dotenv()
 
@@ -63,10 +64,16 @@ def timed_generate(
     thinking_level: str | None = None,
     system_instruction: str | None = None,
     tools: list[Any] | None = None,
+    disable_afc: bool = False,
     response_mime_type: str | None = None,
     response_schema: Any | None = None,
+    max_retries: int = 5,
 ) -> tuple[types.GenerateContentResponse, RunMetrics]:
-    """Call generate_content while recording wall-clock latency and token usage."""
+    """Call generate_content while recording wall-clock latency and token usage.
+
+    Retries transient 429/503 responses with exponential backoff; backoff wait time
+    is excluded from the recorded model latency.
+    """
     config_kwargs: dict[str, Any] = {}
     if thinking_level:
         config_kwargs["thinking_config"] = types.ThinkingConfig(
@@ -76,6 +83,10 @@ def timed_generate(
         config_kwargs["system_instruction"] = system_instruction
     if tools:
         config_kwargs["tools"] = tools
+    if disable_afc:
+        config_kwargs["automatic_function_calling"] = (
+            types.AutomaticFunctionCallingConfig(disable=True)
+        )
     if response_mime_type:
         config_kwargs["response_mime_type"] = response_mime_type
     if response_schema:
@@ -83,13 +94,32 @@ def timed_generate(
 
     config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
 
-    start = time.perf_counter()
-    response = client.models.generate_content(
-        model=model,
-        contents=contents,
-        config=config,
-    )
-    elapsed = round(time.perf_counter() - start, 3)
+    response: types.GenerateContentResponse | None = None
+    elapsed = 0.0
+    for attempt in range(max_retries + 1):
+        start = time.perf_counter()
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
+            elapsed = round(time.perf_counter() - start, 3)
+            break
+        except errors.APIError as exc:
+            is_retryable = getattr(exc, "code", None) in (429, 503)
+            if not is_retryable or attempt == max_retries:
+                raise
+            backoff = min(30.0, 4.0 * (2**attempt))
+            print(
+                f"[retry {attempt + 1}/{max_retries}] {model} returned {exc.code}; "
+                f"waiting {backoff:.0f}s...",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(backoff)
+
+    assert response is not None
 
     usage = getattr(response, "usage_metadata", None)
     metrics = RunMetrics(
