@@ -131,6 +131,7 @@ def run_pipeline(
     *,
     mode_name: str,
     planner_model: str,
+    planner_thinking: str,
     executor_model: str,
     executor_thinking: str,
 ) -> dict[str, Any]:
@@ -149,7 +150,7 @@ def run_pipeline(
             "get_customer_sla, get_compensation_policy.\n\n"
             f"Incident: {INCIDENT_PROMPT}"
         ),
-        thinking_level="high",
+        thinking_level=planner_thinking,
         response_mime_type="application/json",
         response_schema=ExecutionPlan,
     )
@@ -194,7 +195,7 @@ def run_pipeline(
             "2. Concrete numbered action items.\n"
             "3. A brief customer-facing status update."
         ),
-        thinking_level="high",
+        thinking_level=planner_thinking,
     )
     all_metrics.append(m_decide)
     console.print(
@@ -208,6 +209,7 @@ def run_pipeline(
     return {
         "mode": mode_name,
         "planner_model": planner_model,
+        "planner_thinking": planner_thinking,
         "executor_model": executor_model,
         "executor_thinking": executor_thinking,
         "summary": {
@@ -255,7 +257,7 @@ def print_comparison_table(runs: list[dict[str, Any]]) -> None:
         s = r["summary"]
         table.add_row(
             r["mode"],
-            r["planner_model"],
+            f"{r['planner_model']} ({r['planner_thinking']})",
             f"{r['executor_model']} ({r['executor_thinking']})",
             f"{s['total_latency_sec']:.3f}",
             str(s["total_tokens"]),
@@ -273,6 +275,18 @@ def main() -> None:
         choices=["hybrid", "neon-only", "compare"],
         default="compare",
         help="Execution mode (default: compare both hybrid and neon-only).",
+    )
+    parser.add_argument(
+        "--planner-thinking",
+        choices=["low", "medium", "high"],
+        default="high",
+        help="Thinking level for Neon planner/decider stages (default: high).",
+    )
+    parser.add_argument(
+        "--executor-thinking",
+        choices=["low", "medium", "high"],
+        default="low",
+        help="Thinking level for Hydrogen tool executor stage in hybrid mode (default: low).",
     )
     parser.add_argument(
         "--dry-run",
@@ -294,8 +308,9 @@ def main() -> None:
                 client,
                 mode_name="hybrid (Neon + Hydrogen)",
                 planner_model=NEON_MODEL,
+                planner_thinking=args.planner_thinking,
                 executor_model=HYDROGEN_MODEL,
-                executor_thinking="low",
+                executor_thinking=args.executor_thinking,
             )
         )
 
@@ -305,8 +320,9 @@ def main() -> None:
                 client,
                 mode_name="neon-only baseline",
                 planner_model=NEON_MODEL,
+                planner_thinking=args.planner_thinking,
                 executor_model=NEON_MODEL,
-                executor_thinking="high",
+                executor_thinking=args.planner_thinking,
             )
         )
 
